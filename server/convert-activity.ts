@@ -6,11 +6,18 @@
 
 import path from 'path';
 import { hobworkActivity, liveActivitiesOn } from './hobwork-service';
+import { formatDuration } from '../src/lib/copy-progress';
 import type { Job } from '../src/types/database';
 
 const ACTIVITY_ID = 'convert';
 /** Progress changes come every second or so; a phone needs one every few seconds. */
 const MIN_SECONDS_BETWEEN_UPDATES = 10;
+/** Hobwork takes a card that is silent for long to be lost, so a quiet one says it is still there. */
+const HEARTBEAT_SECONDS = 5 * 60;
+const TICK_MS = 30_000;
+/** The time left is only worked out from here on, or it jumps about. */
+const MIN_PROGRESS_FOR_TIME = 0.02;
+const MIN_SECONDS_FOR_TIME = 60;
 
 type Activity = Parameters<typeof hobworkActivity>[0];
 
@@ -40,6 +47,9 @@ export class ConvertActivity {
   private failed = 0;
   private lastSent = 0;
   private active = false;
+  private startedAt = 0;
+  /** The job last heard of, for the heartbeat. */
+  private current: Job | null = null;
 
   constructor(private readonly options: ConvertActivityOptions) {}
 
@@ -58,7 +68,15 @@ export class ConvertActivity {
     return Math.min(1, (this.done + this.failed + within) / total);
   }
 
+  private timeLeft(progress: number, now: number): string {
+    const elapsed = now - this.startedAt;
+    if (progress < MIN_PROGRESS_FOR_TIME || elapsed < MIN_SECONDS_FOR_TIME)
+      return 'working out the time';
+    return `${formatDuration((elapsed / progress) * (1 - progress))} left`;
+  }
+
   private async update(job: Job, force: boolean): Promise<void> {
+    this.current = job;
     if (!this.options.enabled()) {
       this.active = false;
       return;
@@ -68,21 +86,32 @@ export class ConvertActivity {
     this.lastSent = now;
     const total = Math.max(1, this.total());
     const position = Math.min(total, this.done + this.failed + 1);
-    const percent = Math.round(Math.min(100, Math.max(0, job.progress ?? 0)));
     const state = this.active ? 'update' : 'start';
+    if (!this.active) this.startedAt = now;
     this.active = true;
+    const progress = this.overall(job);
+    const left = this.timeLeft(progress, now);
     await this.options.send({
       kind: 'convert',
       id: ACTIVITY_ID,
       state,
       title: jobTitle(job),
-      subtitle:
-        total > 1 ? `${position} of ${total} · ${percent}%` : `${percent}%`,
-      progress: this.overall(job),
-      value: `${percent}%`,
+      subtitle: total > 1 ? `${position} of ${total} · ${left}` : left,
+      progress,
+      // The same number as the bar: the whole queue, not this file.
+      value: `${Math.round(progress * 100)}%`,
       icon: 'film',
       path: '/',
     });
+  }
+
+  /** Every half minute: a sign of life, and the end of a queue that was cancelled without a word. */
+  async tick(): Promise<void> {
+    if (!this.active || !this.current) return;
+    const { pending, processing } = this.options.counts();
+    if (pending + processing === 0) return this.close(this.current);
+    if (this.now() - this.lastSent >= HEARTBEAT_SECONDS)
+      await this.update(this.current, true);
   }
 
   /** A job began. */
@@ -95,12 +124,18 @@ export class ConvertActivity {
     return this.update(job, false);
   }
 
-  /** A job finished or failed; says when the whole queue is done. */
+  /** A job finished, failed or was cancelled; says when the whole queue is done. */
   async onFinish(job: Job, failed: boolean): Promise<void> {
-    if (failed) this.failed++;
-    else this.done++;
+    if (job.status !== 'cancelled') {
+      if (failed) this.failed++;
+      else this.done++;
+    }
     const { pending, processing } = this.options.counts();
     if (pending + processing > 0) return;
+    await this.close(job);
+  }
+
+  private async close(job: Job): Promise<void> {
     // The queue is empty: close the activity and start the next batch's count over.
     const done = this.done;
     const failures = this.failed;
@@ -111,6 +146,17 @@ export class ConvertActivity {
       return;
     }
     this.active = false;
+    if (done + failures === 0) {
+      await this.options.send({
+        kind: 'convert',
+        id: ACTIVITY_ID,
+        state: 'end',
+        title: 'Conversions stopped',
+        canceled: true,
+        path: '/',
+      });
+      return;
+    }
     await this.options.send({
       kind: 'convert',
       id: ACTIVITY_ID,
@@ -154,5 +200,7 @@ export function attachConvertActivity(
   processor.on('job:progress', (job) => quietly(activity.onProgress(job)));
   processor.on('job:complete', (job) => quietly(activity.onFinish(job, false)));
   processor.on('job:fail', (job) => quietly(activity.onFinish(job, true)));
+  // The timer must not keep the server alive on its own.
+  setInterval(() => quietly(activity.tick()), TICK_MS).unref?.();
   return activity;
 }
