@@ -274,7 +274,7 @@ describe('the conversion Live Activity', () => {
       kind: 'convert',
       state: 'start',
       title: 'Duma',
-      subtitle: '1 of 2 · 0%',
+      subtitle: '1 of 2 · working out the time',
       value: '0%',
     });
     await tracker.onProgress(job(10));
@@ -283,8 +283,8 @@ describe('the conversion Live Activity', () => {
     await tracker.onProgress(job(40));
     expect(events[1]).toMatchObject({
       state: 'update',
-      subtitle: '1 of 2 · 40%',
       progress: 0.2,
+      value: '20%',
     });
 
     counts.pending = 0;
@@ -313,7 +313,90 @@ describe('the conversion Live Activity', () => {
     });
     counts.processing = 1;
     await tracker.onStart(job(0));
-    expect(events[2]).toMatchObject({ state: 'start', subtitle: '0%' });
+    expect(events[2]).toMatchObject({
+      state: 'start',
+      subtitle: 'working out the time',
+    });
+  });
+
+  test('the time left covers the whole queue, once there is enough to go on', async () => {
+    const counts = { pending: 1, processing: 1 };
+    const { tracker, events, advance } = activity(counts);
+    await tracker.onStart(job(0));
+    advance(59);
+    await tracker.onProgress(job(50));
+    expect(events[1]).toMatchObject({
+      subtitle: '1 of 2 · working out the time',
+    });
+    advance(541);
+    await tracker.onProgress(job(50));
+    // A quarter of the queue took 10 minutes, so 30 are left.
+    expect(events[2]).toMatchObject({
+      value: '25%',
+      subtitle: '1 of 2 · about 30 minutes left',
+    });
+  });
+
+  test('a quiet conversion says it is still there every five minutes', async () => {
+    const { tracker, events, advance } = activity({
+      pending: 0,
+      processing: 1,
+    });
+    await tracker.tick();
+    expect(events).toHaveLength(0);
+    await tracker.onStart(job(0));
+    advance(299);
+    await tracker.tick();
+    expect(events).toHaveLength(1);
+    advance(1);
+    await tracker.tick();
+    expect(events[1]).toMatchObject({ state: 'update', title: 'Duma' });
+  });
+
+  test('a cancelled job closes the card as cancelled, not as failed', async () => {
+    const counts = { pending: 0, processing: 1 };
+    const { tracker, events } = activity(counts);
+    await tracker.onStart(job(0));
+    counts.processing = 0;
+    await tracker.onFinish({ ...job(5), status: 'cancelled' }, true);
+    expect(events[1]).toMatchObject({
+      state: 'end',
+      title: 'Conversions stopped',
+      canceled: true,
+    });
+    expect(events[1]).not.toHaveProperty('failed', true);
+  });
+
+  test('cancelling the rest of the queue still counts what was converted', async () => {
+    const counts = { pending: 1, processing: 1 };
+    const { tracker, events } = activity(counts);
+    await tracker.onStart(job(0));
+    counts.pending = 0;
+    await tracker.onFinish(job(100), false);
+    await tracker.onStart(job(0));
+    counts.processing = 0;
+    await tracker.onFinish({ ...job(5), status: 'cancelled' }, true);
+    expect(events.at(-1)).toMatchObject({
+      state: 'end',
+      title: 'Conversion finished',
+      failed: false,
+    });
+    expect(events.at(-1)).not.toHaveProperty('canceled', true);
+  });
+
+  test('cancelling everything at once does not leave the card behind', async () => {
+    // The running job is cancelled first, while the others still wait; those say nothing.
+    const counts = { pending: 2, processing: 1 };
+    const { tracker, events } = activity(counts);
+    await tracker.onStart(job(0));
+    counts.processing = 0;
+    await tracker.onFinish({ ...job(5), status: 'cancelled' }, true);
+    expect(events).toHaveLength(1);
+    counts.pending = 0;
+    await tracker.tick();
+    expect(events[1]).toMatchObject({ state: 'end', canceled: true });
+    await tracker.tick();
+    expect(events).toHaveLength(2);
   });
 
   test('nothing is sent while it is off', async () => {
@@ -405,7 +488,8 @@ describe('the disc ripper Live Activity', () => {
       expect(first.send).toMatchObject({
         state: 'start',
         progress: 0.2,
-        subtitle: 'Copying the disc: 20%, about 7 minutes',
+        value: '20%',
+        subtitle: 'Copying the disc · about 7 minutes left',
       });
     });
 
@@ -420,6 +504,18 @@ describe('the disc ripper Live Activity', () => {
       const plain = nextActivity(IDLE, run('Duma', 'Scanning'), []);
       expect(plain.send).not.toHaveProperty('progress');
     });
+  });
+
+  test('a long quiet step says it is still there every five minutes', () => {
+    const step = run('Duma', 'Reading subtitles');
+    const first = nextActivity(IDLE, step, [], null, 1000);
+    expect(nextActivity(first.last, step, [], null, 1299).send).toBeNull();
+    const again = nextActivity(first.last, step, [], null, 1300);
+    expect(again.send).toMatchObject({
+      state: 'update',
+      subtitle: 'Reading subtitles',
+    });
+    expect(nextActivity(again.last, step, [], null, 1301).send).toBeNull();
   });
 
   test('no ripper run, nothing to say', () => {

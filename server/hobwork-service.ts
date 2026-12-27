@@ -63,6 +63,8 @@ export type HobworkEvent =
       value?: string;
       icon?: string;
       failed?: boolean;
+      /** On an end: the person stopped it, so the card goes at once. */
+      canceled?: boolean;
       url?: string;
     }
   | { type: 'test'; url?: string };

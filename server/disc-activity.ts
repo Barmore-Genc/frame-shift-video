@@ -13,6 +13,8 @@ const ACTIVITY_ID = 'rip';
 const WATCH_INTERVAL_MS = 5000;
 /** The card moves up in steps this big while a disc is copied, so the phone is not flooded. */
 const COPY_STEP_PERCENT = 2;
+/** Hobwork takes a card that is silent for long to be lost, so a quiet step says it is still there. */
+const HEARTBEAT_SECONDS = 5 * 60;
 
 export interface Watched {
   /** Whether a disc was being ripped at the last look */
@@ -20,9 +22,16 @@ export interface Watched {
   name: string;
   /** What was last sent, so the same thing is not sent twice */
   key: string;
+  /** When that was, in seconds */
+  sentAt: number;
 }
 
-export const IDLE: Watched = { running: false, name: '', key: '' };
+export const IDLE: Watched = {
+  running: false,
+  name: '',
+  key: '',
+  sentAt: 0,
+};
 
 type Activity = Parameters<typeof hobworkActivity>[0];
 
@@ -39,7 +48,12 @@ export function nextActivity(
     const bar = copy ? copyProgress(copy, nowSeconds) : null;
     const step = bar ? Math.floor(bar.percent / COPY_STEP_PERCENT) : null;
     const key = `${name}|${run.step}|${step ?? ''}`;
-    if (last.running && last.key === key) return { send: null, last };
+    if (
+      last.running &&
+      last.key === key &&
+      nowSeconds - last.sentAt < HEARTBEAT_SECONDS
+    )
+      return { send: null, last };
     return {
       send: {
         kind: 'rip',
@@ -47,13 +61,15 @@ export function nextActivity(
         state: last.running ? 'update' : 'start',
         title: name,
         subtitle: bar
-          ? `${run.step || 'Copying'}: ${bar.percent}%${bar.left ? `, ${bar.left}` : ''}`
+          ? `${run.step || 'Copying'}${bar.left ? ` · ${bar.left} left` : ''}`
           : run.step || 'Working',
-        ...(bar ? { progress: bar.percent / 100 } : {}),
+        ...(bar
+          ? { progress: bar.percent / 100, value: `${bar.percent}%` }
+          : {}),
         icon: 'opticaldisc',
         path: '/discs',
       },
-      last: { running: true, name, key },
+      last: { running: true, name, key, sentAt: nowSeconds },
     };
   }
   if (!last.running) return { send: null, last };
