@@ -337,6 +337,18 @@ describe('the conversion Live Activity', () => {
     });
   });
 
+  test('switched on partway through, the time left counts only what was converted since', async () => {
+    const { tracker, events, advance } = activity({
+      pending: 0,
+      processing: 1,
+    });
+    // Half done when the card starts; 10 minutes later three quarters, so 10 are left.
+    await tracker.onStart(job(50));
+    advance(600);
+    await tracker.onProgress(job(75));
+    expect(events[1]).toMatchObject({ subtitle: 'about 10 minutes left' });
+  });
+
   test('a quiet conversion says it is still there every five minutes', async () => {
     const { tracker, events, advance } = activity({
       pending: 0,
