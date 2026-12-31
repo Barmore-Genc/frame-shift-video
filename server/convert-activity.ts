@@ -48,6 +48,8 @@ export class ConvertActivity {
   private lastSent = 0;
   private active = false;
   private startedAt = 0;
+  /** Files' worth of work already done when the card started: none of it took any of the card's time. */
+  private startedWith = 0;
   /** The job last heard of, for the heartbeat. */
   private current: Job | null = null;
 
@@ -70,9 +72,12 @@ export class ConvertActivity {
 
   private timeLeft(progress: number, now: number): string {
     const elapsed = now - this.startedAt;
-    if (progress < MIN_PROGRESS_FOR_TIME || elapsed < MIN_SECONDS_FOR_TIME)
+    const total = Math.max(1, this.total());
+    // The speed comes only from what was converted while the card was up.
+    const gained = progress - this.startedWith / total;
+    if (gained < MIN_PROGRESS_FOR_TIME || elapsed < MIN_SECONDS_FOR_TIME)
       return 'working out the time';
-    return `${formatDuration((elapsed / progress) * (1 - progress))} left`;
+    return `${formatDuration((elapsed / gained) * (1 - progress))} left`;
   }
 
   private async update(job: Job, force: boolean): Promise<void> {
@@ -87,9 +92,12 @@ export class ConvertActivity {
     const total = Math.max(1, this.total());
     const position = Math.min(total, this.done + this.failed + 1);
     const state = this.active ? 'update' : 'start';
-    if (!this.active) this.startedAt = now;
-    this.active = true;
     const progress = this.overall(job);
+    if (!this.active) {
+      this.startedAt = now;
+      this.startedWith = progress * total;
+    }
+    this.active = true;
     const left = this.timeLeft(progress, now);
     await this.options.send({
       kind: 'convert',
