@@ -10,6 +10,7 @@ import { setupWebSocket, WSBroadcaster } from './websocket';
 import { JobProcessor } from './job-processor';
 import { attachConvertActivity } from './convert-activity';
 import { startDiscActivityWatcher } from './disc-activity';
+import { startFolderWatcher } from './media-folders';
 import { LeaderDistributor } from './leader-distributor';
 import { FollowerExecutor } from './follower-executor';
 import { Job } from '../src/types/database';
@@ -259,6 +260,7 @@ if (INSTANCE_TYPE === 'follower') {
       processing: JobService.getByStatus('processing').length,
     }));
     startDiscActivityWatcher();
+    startFolderWatcher();
 
     // Start the processor
     await processor.start();
