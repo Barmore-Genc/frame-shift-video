@@ -66,7 +66,7 @@ function pictures(
 const local: Look = async (relative, from, count) =>
   pictures(path.join(dir, relative), from, count, 32, 24);
 
-/** The listener, standing in for colossus's extras-eyes: answers /thumbs from the test's library. */
+/** The listener, standing in for the server's extras-eyes: answers /thumbs from the test's library. */
 type Ask = {
   path: string;
   start: number;

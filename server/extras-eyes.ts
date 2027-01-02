@@ -1,5 +1,5 @@
 /**
- * The client of the listener (colossus's extras-eyes container, eyes.py): asks it what an extra
+ * The client of the listener (the server's extras-eyes container, eyes.py): asks it what an extra
  * shows at its start and says in its first minute and a half.
  */
 
